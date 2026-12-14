@@ -1,52 +1,68 @@
-# Version 2.0 — Refactorisation POO
+# Version 3.0 — Comptes utilisateurs, connexion et administration
 
-Le script unique `main_1.py` (une classe `Ticket` + une énorme classe `AppGestionTickets` de ~300 lignes) est découpé en trois modules.
+## Nouveautés
 
-## Nouvelle structure
+### Page de connexion et création de compte
+- Nouvel écran de démarrage `EcranConnexion` avec deux onglets : **Connexion** et **Créer un compte**.
+- Case « Afficher le mot de passe », touche Entrée pour valider, messages d'erreur directement sous le formulaire.
+- Après une création de compte réussie, l'écran bascule sur l'onglet Connexion avec l'identifiant déjà rempli.
+- **Le tout premier compte créé devient automatiquement administrateur** (pas de mot de passe par défaut dans le code). L'écran l'indique tant qu'aucun compte n'existe.
+- Bouton **Déconnexion** dans la barre du haut.
 
-| Fichier | Rôle | Classes |
-| :--- | :--- | :--- |
-| `db.py` | Données : modèles, SQLite, export `.md` | `Commentaire`, `Ticket`, `Database`, `TicketRepository`, `MarkdownExporter` |
-| `display.py` | Interface seule, sans logique métier | `FormulaireTicket`, `CarteTicket`, `ListeTickets`, `DetailsTicket` |
-| `main.py` | Point d'entrée et liaison des couches | `TicketService`, `AppGestionTickets` |
+### Rôles et gestion des utilisateurs (admin)
+- Deux rôles : `admin` et `utilisateur`.
+- Fenêtre **Gestion des utilisateurs** (bouton visible uniquement pour les admins) :
+  - créer un compte avec le rôle de son choix ;
+  - changer le rôle d'un compte ;
+  - activer / désactiver un compte (un compte désactivé ne peut plus se connecter) ;
+  - réinitialiser un mot de passe (saisie masquée avec confirmation) ;
+  - supprimer un compte (avec confirmation).
+- Garde-fous :
+  - un admin ne peut pas modifier le rôle, désactiver ou supprimer **son propre compte** ;
+  - il doit toujours rester **au moins un administrateur actif** ;
+  - le droit admin est **revérifié en base à chaque action** : un admin rétrogradé ou désactivé pendant sa session est refusé.
 
-Dépendances : `main.py` → `display.py` → `db.py`. `db.py` n'importe rien de l'interface.
+### Tickets liés aux comptes
+- Chaque ticket et chaque commentaire enregistre son **auteur**.
+- Un **utilisateur** ne voit et ne modifie que **ses tickets**. Un **admin** voit tous les tickets (l'auteur est affiché dans la liste).
+- Les commentaires s'affichent sous la forme `[date] auteur : texte`, et le fichier `.md` contient une ligne **Auteur**.
+- Supprimer un compte **conserve ses tickets** : l'auteur s'affiche alors « compte supprimé » (visibles par les admins uniquement).
 
-## Séparation des responsabilités
+## Sécurité
+- Mots de passe hachés en **PBKDF2-HMAC-SHA256**, 600 000 itérations, sel aléatoire de 16 octets par compte. Aucun mot de passe en clair en base ni en mémoire longue durée.
+- Comparaison des hashs en temps constant (`secrets.compare_digest`).
+- Message unique **« Identifiants incorrects. »** que le compte existe ou non, plus un calcul de hash « leurre » pour les comptes inconnus (pas de fuite par temps de réponse).
+- **Anti force brute** : 5 échecs sur un identifiant → blocage de 30 secondes.
+- Règles : nom de 3 à 32 caractères (`A-Z a-z 0-9 . _ -`), unique sans tenir compte de la casse ; mot de passe de 8 à 128 caractères, différent du nom d'utilisateur.
+- Requêtes SQL toutes paramétrées.
 
-- `Ticket` ne gère plus les fichiers : l'export Markdown passe dans `MarkdownExporter`.
-- `Ticket` devient un `dataclass`. Les commentaires sont des objets `Commentaire` (texte + date) et non plus des chaînes déjà formatées.
-- `_construire_interface()` (~170 lignes) est éclaté en 4 widgets réutilisables, un par bloc de l'écran.
-- `TicketService` fait le lien entre base, export et modèle. L'interface ne touche plus jamais aux fichiers ni à la base.
-- Les widgets communiquent par callbacks (`on_creer`, `on_select`, `on_statut`, `on_commentaire`).
+## Architecture
 
-## Corrections de bugs
+| Fichier | Contenu |
+| :--- | :--- |
+| `db.py` | `Utilisateur`, `Commentaire`, `Ticket`, `PasswordHasher`, `Database`, `UserRepository`, `TicketRepository`, `MarkdownExporter` |
+| `display.py` | `EcranConnexion`, `VueTickets` (`BarreUtilisateur`, `FormulaireTicket`, `ListeTickets`, `CarteTicket`, `DetailsTicket`), `FenetreAdmin`, `DialogueMotDePasse` |
+| `main.py` | `AuthService`, `UserAdminService`, `TicketService`, `AppGestionTickets` |
 
-1. **Perte des données au redémarrage** : les tickets n'existaient qu'en mémoire. Ils sont maintenant stockés dans `tickets.db` (SQLite) et rechargés au lancement.
-2. **Écrasement de fichiers `.md`** : le compteur d'ID repartait de 1 à chaque lancement et réécrasait `Ticket_001_*.md`. L'ID est désormais auto-incrémenté par la base.
-3. **Widgets superposés dans la colonne détails** : le label « Motif » et sa zone de texte partageaient la même ligne de grille (idem pour les commentaires), ce qui forçait un décalage `pady=(25, 15)` bricolé. Chaque élément a maintenant sa propre ligne.
-4. **Accents supprimés dans les noms de fichiers** : « Panne réseau » donnait `panne_r_seau`. Les accents sont maintenant translittérés (`panne_reseau`).
-5. **Statut non validé** : n'importe quelle valeur devenait silencieusement « en cours ». `definir_statut` lève maintenant une `ValueError` pour une valeur inconnue. Même contrôle pour l'urgence.
-6. **Titre vide possible côté modèle** : la validation n'existait que dans l'interface. Elle est maintenant dans `Ticket.__post_init__`.
-7. **Commentaires vides** acceptés par le modèle : refusés dans `Ticket.ajouter_commentaire`.
-8. **Erreur disque = plantage** : si l'export `.md` échoue (dossier verrouillé, droits), le ticket reste enregistré en base et l'utilisateur est prévenu par un message.
-9. **Dossier `Ticket` relatif au dossier courant** : il dépend maintenant de l'emplacement du script (`Path(__file__)`), pas de l'endroit d'où on lance Python.
-10. **Aucun ticket sélectionné visuellement** : la carte active est maintenant surlignée dans la liste.
-11. **Liste vide** : affiche « Aucun ticket pour le moment. » au lieu d'un cadre vide.
-12. **Entrée dans le champ titre** : valide désormais la création (comme dans le champ commentaire).
-13. **Zone commentaires** : défile automatiquement vers le dernier commentaire ajouté.
-14. **Fermeture** : la connexion à la base est fermée proprement à la sortie.
+- `display.py` a aussi été modifié (nouveaux écrans) : à copier avec les deux autres fichiers.
+- `TicketService` reçoit maintenant l'utilisateur courant et contrôle les accès.
+- `AppGestionTickets` change de vue (connexion ↔ tickets) au lieu de tout construire au démarrage.
 
-## Divers
+## Base de données
+- Nouvelle table `users` ; colonnes `auteur_id` ajoutées à `tickets` et `commentaires`.
+- **Migration automatique** : une base `tickets.db` de la v2.0 est mise à jour au lancement, sans perte de tickets. Les anciens tickets n'ont pas d'auteur et ne sont visibles que par les admins.
 
-- Typage (`from __future__ import annotations`) et docstrings ajoutés.
-- Constantes `URGENCES`, `STATUTS`, `COULEURS_URGENCE` centralisées au lieu de chaînes répétées.
-- Point d'entrée `main()` au lieu de code au niveau module.
+## Corrections au passage
+- Un échec de `changer_statut` ne laisse plus l'interface désynchronisée (la sélection est réaffichée dans tous les cas).
+- Liste des tickets : titre « Mes tickets » pour un utilisateur, « Tickets enregistrés » pour un admin.
 
-## Fichiers générés à l'exécution
+## Tests effectués
+- Logique complète testée en automatique (inscription, 1er compte admin, validations, hash, connexion, blocage, droits sur les tickets, toutes les actions admin et leurs garde-fous, migration d'une base v2, export en erreur) : **tout passe**.
+- L'**affichage** n'a pas pu être lancé dans mon environnement (pas de tkinter) : à vérifier visuellement au premier lancement.
 
-- `tickets.db` : base SQLite
-- `Ticket/` : un `.md` par ticket, mis à jour à chaque changement de statut ou nouveau commentaire
+## Limites connues
+- Un utilisateur ne peut pas encore changer son propre mot de passe (seul un admin peut le réinitialiser).
+- Le blocage anti force brute est gardé en mémoire : il est remis à zéro au redémarrage de l'application.
 
 ## Lancer
 
@@ -54,3 +70,5 @@ Dépendances : `main.py` → `display.py` → `db.py`. `db.py` n'importe rien de
 pip install customtkinter
 python main.py
 ```
+
+Au premier lancement : onglet **Créer un compte** → ce compte est l'administrateur.
